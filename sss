@@ -1,0 +1,1125 @@
+--[[
+    Fragment UI Library
+    Complete port from C++ ImGui to Roblox Lua
+    
+    Features:
+    - 2x2 grid panel layout per tab
+    - Gradient borders with pulse animation
+    - Smooth fade in/out (Insert key toggle)
+    - Modern dark theme
+    - Exponential easing animations
+    
+    Original C++ implementation by fragment.lol
+    Ported to Lua for Roblox
+]]
+
+local FragmentUI = {}
+FragmentUI.__index = FragmentUI
+
+-- Services
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+
+-- Colors (from colors.cpp/colors.h)
+local Colors = {
+    TopWindowBackground = Color3.fromRGB(21, 21, 21),
+    BottomWindowBackground = Color3.fromRGB(31, 31, 31),
+    ChildBackground = Color3.fromRGB(21, 21, 21),
+    OuterBorder = Color3.fromRGB(0, 0, 0),
+    MainBorder = Color3.fromRGB(37, 37, 37),
+    Accent = Color3.fromRGB(60, 110, 205), -- Blue accent
+    Text = Color3.fromRGB(235, 240, 247),
+    TextDark = Color3.fromRGB(180, 180, 180),
+    ClearColor = Color3.fromRGB(69, 84, 92)
+}
+
+-- Animation (ease expo from animation.cpp)
+local function EaseExpo(time, delay, duration)
+    if duration <= 0 then return 1 end
+    if time <= delay then return 0 end
+    
+    local progress = math.clamp((time - delay) / duration, 0, 1)
+    if progress >= 1 then return 1 end
+    
+    return 1 - math.pow(2, -10 * progress)
+end
+
+-- Utility Functions
+local function Lerp(a, b, t)
+    return a + (b - a) * t
+end
+
+local function LerpColor(a, b, t)
+    return Color3.new(
+        Lerp(a.R, b.R, t),
+        Lerp(a.G, b.G, t),
+        Lerp(a.B, b.B, t)
+    )
+end
+
+local function Lighten(color, amount)
+    return Color3.new(
+        math.clamp(color.R + (1 - color.R) * amount, 0, 1),
+        math.clamp(color.G + (1 - color.G) * amount, 0, 1),
+        math.clamp(color.B + (1 - color.B) * amount, 0, 1)
+    )
+end
+
+local function Darken(color, amount)
+    return Color3.new(
+        math.clamp(color.R * (1 - amount), 0, 1),
+        math.clamp(color.G * (1 - amount), 0, 1),
+        math.clamp(color.B * (1 - amount), 0, 1)
+    )
+end
+
+local function Tween(obj, props, duration)
+    TweenService:Create(obj, TweenInfo.new(duration or 0.2, Enum.EasingStyle.Quad), props):Play()
+end
+
+local function MakeDraggable(frame, dragHandle)
+    local dragging = false
+    local dragStart, startPos
+
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+        end
+    end)
+
+    dragHandle.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- Create Main Window
+function FragmentUI:CreateWindow(config)
+    local WindowName = config.Name or "fragment.lol"
+    local WindowSize = config.Size or UDim2.new(0, 600, 0, 640)
+    
+    -- ScreenGui
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "FragmentUI"
+    ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    ScreenGui.ResetOnSpawn = false
+    ScreenGui.Parent = CoreGui
+    
+    -- Main Frame
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Name = "Main"
+    MainFrame.Size = WindowSize
+    MainFrame.Position = UDim2.new(0.5, -WindowSize.X.Offset / 2, 0.5, -WindowSize.Y.Offset / 2)
+    MainFrame.BackgroundTransparency = 1
+    MainFrame.BorderSizePixel = 0
+    MainFrame.Parent = ScreenGui
+    
+    -- Window Background Container
+    local WindowBG = Instance.new("Frame")
+    WindowBG.Name = "WindowBG"
+    WindowBG.Size = UDim2.new(1, 0, 1, 0)
+    WindowBG.Position = UDim2.new(0, 0, 0, 0)
+    WindowBG.BackgroundColor3 = Colors.TopWindowBackground
+    WindowBG.BorderSizePixel = 0
+    WindowBG.Parent = MainFrame
+    
+    local WindowCorner = Instance.new("UICorner")
+    WindowCorner.CornerRadius = UDim.new(0, 6)
+    WindowCorner.Parent = WindowBG
+    
+    -- Gradient background
+    local BGGradient = Instance.new("UIGradient")
+    BGGradient.Color = ColorSequence.new{
+        ColorSequenceKeypoint.new(0, Colors.TopWindowBackground),
+        ColorSequenceKeypoint.new(1, Colors.BottomWindowBackground)
+    }
+    BGGradient.Rotation = 90
+    BGGradient.Parent = WindowBG
+    
+    -- Outer Border (4px gradient border)
+    local OuterBorder = Instance.new("UIStroke")
+    OuterBorder.Color = Colors.OuterBorder
+    OuterBorder.Thickness = 4
+    OuterBorder.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    OuterBorder.Parent = WindowBG
+    
+    -- Inner Border
+    local InnerBorder = Instance.new("UIStroke")
+    InnerBorder.Color = Colors.MainBorder
+    InnerBorder.Thickness = 4
+    InnerBorder.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    InnerBorder.Transparency = 1
+    InnerBorder.Parent = WindowBG
+    
+    -- Create gradient border effect (pulsing)
+    task.spawn(function()
+        local pulseTime = 0
+        RunService.RenderStepped:Connect(function(dt)
+            pulseTime = pulseTime + dt
+            local pulse = (math.sin(pulseTime * 2) + 1) / 2 -- 0 to 1
+            
+            local topBase = Lighten(Colors.Accent, 0.1)
+            local bottomBase = Darken(Colors.Accent, 0.6)
+            
+            -- Pulse the gradient
+            OuterBorder.Transparency = 1 - (pulse * 0.3) -- Subtle pulse
+        end)
+    end)
+    
+    -- Content Container
+    local ContentFrame = Instance.new("Frame")
+    ContentFrame.Name = "Content"
+    ContentFrame.Size = UDim2.new(1, -16, 1, -26)
+    ContentFrame.Position = UDim2.new(0, 8, 0, 26)
+    ContentFrame.BackgroundTransparency = 1
+    ContentFrame.Parent = MainFrame
+    
+    -- Tab Container
+    local TabContainer = Instance.new("Frame")
+    TabContainer.Name = "Tabs"
+    TabContainer.Size = UDim2.new(1, 0, 0, 40)
+    TabContainer.BackgroundTransparency = 1
+    TabContainer.Parent = ContentFrame
+    
+    local TabLayout = Instance.new("UIListLayout")
+    TabLayout.FillDirection = Enum.FillDirection.Horizontal
+    TabLayout.Padding = UDim.new(0, 8)
+    TabLayout.Parent = TabContainer
+    
+    local TabPadding = Instance.new("UIPadding")
+    TabPadding.PaddingLeft = UDim.new(0, 2)
+    TabPadding.Parent = TabContainer
+    
+    -- Panel Grid Container
+    local PanelContainer = Instance.new("Frame")
+    PanelContainer.Name = "Panels"
+    PanelContainer.Size = UDim2.new(1, 0, 1, -50)
+    PanelContainer.Position = UDim2.new(0, 0, 0, 50)
+    PanelContainer.BackgroundTransparency = 1
+    PanelContainer.Parent = ContentFrame
+    
+    -- Footer
+    local Footer = Instance.new("Frame")
+    Footer.Name = "Footer"
+    Footer.Size = UDim2.new(1, 0, 0, 28)
+    Footer.Position = UDim2.new(0, 0, 1, -28)
+    Footer.BackgroundColor3 = Colors.TopWindowBackground
+    Footer.BorderSizePixel = 0
+    Footer.Parent = ContentFrame
+    
+    local FooterCorner = Instance.new("UICorner")
+    FooterCorner.CornerRadius = UDim.new(0, 4)
+    FooterCorner.Parent = Footer
+    
+    local FooterGradient = Instance.new("UIGradient")
+    FooterGradient.Color = ColorSequence.new{
+        ColorSequenceKeypoint.new(0, Colors.TopWindowBackground),
+        ColorSequenceKeypoint.new(1, Colors.BottomWindowBackground)
+    }
+    FooterGradient.Rotation = 90
+    FooterGradient.Parent = Footer
+    
+    -- Footer Text
+    local FooterText = Instance.new("TextLabel")
+    FooterText.Name = "WelcomeText"
+    FooterText.Size = UDim2.new(0, 300, 1, 0)
+    FooterText.Position = UDim2.new(0, 10, 0, 0)
+    FooterText.BackgroundTransparency = 1
+    FooterText.Text = "welcome back, "
+    FooterText.RichText = true
+    FooterText.TextColor3 = Colors.Text
+    FooterText.TextSize = 14
+    FooterText.Font = Enum.Font.Gotham
+    FooterText.TextXAlignment = Enum.TextXAlignment.Left
+    FooterText.Parent = Footer
+    
+    local FooterUser = Instance.new("TextLabel")
+    FooterUser.Name = "Username"
+    FooterUser.Size = UDim2.new(0, 100, 1, 0)
+    FooterUser.Position = UDim2.new(0, 120, 0, 0)
+    FooterUser.BackgroundTransparency = 1
+    FooterUser.Text = Players.LocalPlayer.Name
+    FooterUser.TextColor3 = Colors.Accent
+    FooterUser.TextSize = 14
+    FooterUser.Font = Enum.Font.GothamBold
+    FooterUser.TextXAlignment = Enum.TextXAlignment.Left
+    FooterUser.Parent = Footer
+    
+    local FooterGame = Instance.new("TextLabel")
+    FooterGame.Name = "GameName"
+    FooterGame.Size = UDim2.new(0, 200, 1, 0)
+    FooterGame.Position = UDim2.new(1, -210, 0, 0)
+    FooterGame.BackgroundTransparency = 1
+    FooterGame.Text = "[ roblox ]"
+    FooterGame.RichText = true
+    FooterGame.TextColor3 = Colors.Text
+    FooterGame.TextSize = 14
+    FooterGame.Font = Enum.Font.Gotham
+    FooterGame.TextXAlignment = Enum.TextXAlignment.Right
+    FooterGame.Parent = Footer
+    
+    -- Make draggable
+    MakeDraggable(MainFrame, WindowBG)
+    
+    -- Toggle visibility
+    local MenuVisible = true
+    local AnimationTime = 0.45
+    local CurrentAnimTime = AnimationTime
+    local AnimationDirection = true
+    
+    UserInputService.InputBegan:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.Insert then
+            MenuVisible = not MenuVisible
+            CurrentAnimTime = 0
+            AnimationDirection = MenuVisible
+        end
+    end)
+    
+    -- Animation loop
+    task.spawn(function()
+        RunService.RenderStepped:Connect(function(dt)
+            if CurrentAnimTime < AnimationTime then
+                CurrentAnimTime = math.min(CurrentAnimTime + dt, AnimationTime)
+            end
+            
+            local progress = EaseExpo(CurrentAnimTime, 0, AnimationTime)
+            local alpha = AnimationDirection and progress or (1 - progress)
+            
+            MainFrame.Visible = alpha > 0
+            WindowBG.BackgroundTransparency = 1 - alpha
+        end)
+    end)
+    
+    local Window = {
+        ScreenGui = ScreenGui,
+        MainFrame = MainFrame,
+        TabContainer = TabContainer,
+        PanelContainer = PanelContainer,
+        Tabs = {},
+        CurrentTab = nil,
+        Colors = Colors
+    }
+    
+    setmetatable(Window, FragmentUI)
+    return Window
+end
+
+-- Add Tab
+function FragmentUI:AddTab(tabName)
+    local TabButton = Instance.new("TextButton")
+    TabButton.Name = tabName
+    TabButton.Size = UDim2.new(0, 120, 1, 0)
+    TabButton.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    TabButton.BorderSizePixel = 0
+    TabButton.Text = tabName:upper()
+    TabButton.TextColor3 = Color3.fromRGB(150, 150, 150)
+    TabButton.TextSize = 13
+    TabButton.Font = Enum.Font.GothamBold
+    TabButton.AutoButtonColor = false
+    TabButton.Parent = self.TabContainer
+    
+    local TabCorner = Instance.new("UICorner")
+    TabCorner.CornerRadius = UDim.new(0, 4)
+    TabCorner.Parent = TabButton
+    
+    -- Tab Content (2x2 Grid)
+    local TabContent = Instance.new("Frame")
+    TabContent.Name = tabName .. "Content"
+    TabContent.Size = UDim2.new(1, 0, 1, 0)
+    TabContent.BackgroundTransparency = 1
+    TabContent.Visible = false
+    TabContent.Parent = self.PanelContainer
+    
+    -- Create 2x2 Grid
+    local PanelSize = UDim2.new(0.5, -4, 0.5, -4)
+    local Panels = {}
+    
+    for row = 0, 1 do
+        for col = 0, 1 do
+            local panelIndex = row * 2 + col + 1
+            local panel = self:CreatePanel(TabContent, col, row, PanelSize)
+            Panels[panelIndex] = panel
+        end
+    end
+    
+    local Tab = {
+        Button = TabButton,
+        Content = TabContent,
+        Panels = Panels,
+        Name = tabName,
+        Window = self
+    }
+    
+    -- Tab click
+    TabButton.MouseButton1Click:Connect(function()
+        for _, tab in pairs(self.Tabs) do
+            tab.Content.Visible = false
+            tab.Button.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+            tab.Button.TextColor3 = Color3.fromRGB(150, 150, 150)
+        end
+        
+        TabContent.Visible = true
+        TabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+        TabButton.TextColor3 = Colors.Accent
+        self.CurrentTab = Tab
+    end)
+    
+    -- Auto-select first tab
+    if #self.Tabs == 0 then
+        TabContent.Visible = true
+        TabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+        TabButton.TextColor3 = Colors.Accent
+        self.CurrentTab = Tab
+    end
+    
+    table.insert(self.Tabs, Tab)
+    
+    setmetatable(Tab, {__index = FragmentUI})
+    return Tab
+end
+
+-- Create Panel (styled child)
+function FragmentUI:CreatePanel(parent, column, row, size)
+    local Panel = Instance.new("ScrollingFrame")
+    Panel.Name = "Panel_" .. column .. "_" .. row
+    Panel.Size = size
+    Panel.Position = UDim2.new(column * 0.5, column * 8, row * 0.5, row * 8)
+    Panel.BackgroundColor3 = Colors.ChildBackground
+    Panel.BorderSizePixel = 0
+    Panel.ScrollBarThickness = 4
+    Panel.ScrollBarImageColor3 = Colors.Accent
+    Panel.CanvasSize = UDim2.new(0, 0, 0, 0)
+    Panel.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    Panel.Parent = parent
+    
+    local PanelCorner = Instance.new("UICorner")
+    PanelCorner.CornerRadius = UDim.new(0, 6)
+    PanelCorner.Parent = Panel
+    
+    local PanelStroke = Instance.new("UIStroke")
+    PanelStroke.Color = Colors.MainBorder
+    PanelStroke.Thickness = 1
+    PanelStroke.Parent = Panel
+    
+    local PanelGradient = Instance.new("UIGradient")
+    PanelGradient.Color = ColorSequence.new{
+        ColorSequenceKeypoint.new(0, Colors.TopWindowBackground),
+        ColorSequenceKeypoint.new(1, Colors.BottomWindowBackground)
+    }
+    PanelGradient.Rotation = 90
+    PanelGradient.Parent = Panel
+    
+    local ElementsContainer = Instance.new("Frame")
+    ElementsContainer.Name = "Elements"
+    ElementsContainer.Size = UDim2.new(1, -16, 0, 0)
+    ElementsContainer.Position = UDim2.new(0, 8, 0, 8)
+    ElementsContainer.BackgroundTransparency = 1
+    ElementsContainer.AutomaticSize = Enum.AutomaticSize.Y
+    ElementsContainer.Parent = Panel
+    
+    local Layout = Instance.new("UIListLayout")
+    Layout.Padding = UDim.new(0, 8)
+    Layout.Parent = ElementsContainer
+    
+    local PanelPadding = Instance.new("UIPadding")
+    PanelPadding.PaddingBottom = UDim.new(0, 8)
+    PanelPadding.Parent = ElementsContainer
+    
+    return {
+        Frame = Panel,
+        Container = ElementsContainer
+    }
+end
+
+-- Get Panel by index (1-4)
+function FragmentUI:GetPanel(index)
+    if not self.Panels then return nil end
+    return self.Panels[index]
+end
+
+-- Add elements to panels
+function FragmentUI:AddCheckbox(panel, name, default, callback)
+    if not panel or not panel.Container then return end
+    
+    local Checkbox = Instance.new("Frame")
+    Checkbox.Name = name
+    Checkbox.Size = UDim2.new(1, 0, 0, 20)
+    Checkbox.BackgroundTransparency = 1
+    Checkbox.Parent = panel.Container
+    
+    local CheckFrame = Instance.new("Frame")
+    CheckFrame.Size = UDim2.new(0, 16, 0, 16)
+    CheckFrame.Position = UDim2.new(0, 0, 0, 2)
+    CheckFrame.BackgroundColor3 = Colors.Accent
+    CheckFrame.BorderSizePixel = 0
+    CheckFrame.Parent = Checkbox
+    
+    local CheckCorner = Instance.new("UICorner")
+    CheckCorner.CornerRadius = UDim.new(0, 3)
+    CheckCorner.Parent = CheckFrame
+    
+    local CheckStroke = Instance.new("UIStroke")
+    CheckStroke.Color = Colors.Accent
+    CheckStroke.Thickness = 1
+    CheckStroke.Parent = CheckFrame
+    
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, -25, 1, 0)
+    Label.Position = UDim2.new(0, 25, 0, 0)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.Gotham
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Checkbox
+    
+    local Button = Instance.new("TextButton")
+    Button.Size = UDim2.new(1, 0, 1, 0)
+    Button.BackgroundTransparency = 1
+    Button.Text = ""
+    Button.Parent = Checkbox
+    
+    local Enabled = default or false
+    
+    local function Update()
+        CheckFrame.BackgroundTransparency = Enabled and 0 or 1
+        if callback then callback(Enabled) end
+    end
+    
+    Button.MouseButton1Click:Connect(function()
+        Enabled = not Enabled
+        Update()
+    end)
+    
+    Update()
+    
+    return {
+        Set = function(value)
+            Enabled = value
+            Update()
+        end
+    }
+end
+
+function FragmentUI:AddSlider(panel, name, min, max, default, callback)
+    if not panel or not panel.Container then return end
+    
+    local Slider = Instance.new("Frame")
+    Slider.Name = name
+    Slider.Size = UDim2.new(1, 0, 0, 35)
+    Slider.BackgroundTransparency = 1
+    Slider.Parent = panel.Container
+    
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(0.7, 0, 0, 18)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.Gotham
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Slider
+    
+    local ValueLabel = Instance.new("TextLabel")
+    ValueLabel.Size = UDim2.new(0.3, 0, 0, 18)
+    ValueLabel.Position = UDim2.new(0.7, 0, 0, 0)
+    ValueLabel.BackgroundTransparency = 1
+    ValueLabel.Text = tostring(default)
+    ValueLabel.TextColor3 = Colors.Accent
+    ValueLabel.TextSize = 13
+    ValueLabel.Font = Enum.Font.GothamBold
+    ValueLabel.TextXAlignment = Enum.TextXAlignment.Right
+    ValueLabel.Parent = Slider
+    
+    local Track = Instance.new("Frame")
+    Track.Size = UDim2.new(1, 0, 0, 4)
+    Track.Position = UDim2.new(0, 0, 0, 24)
+    Track.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    Track.BorderSizePixel = 0
+    Track.Parent = Slider
+    
+    local TrackCorner = Instance.new("UICorner")
+    TrackCorner.CornerRadius = UDim.new(1, 0)
+    TrackCorner.Parent = Track
+    
+    local Fill = Instance.new("Frame")
+    Fill.Size = UDim2.new(0.5, 0, 1, 0)
+    Fill.BackgroundColor3 = Colors.Accent
+    Fill.BorderSizePixel = 0
+    Fill.Parent = Track
+    
+    local FillCorner = Instance.new("UICorner")
+    FillCorner.CornerRadius = UDim.new(1, 0)
+    FillCorner.Parent = Fill
+    
+    local Value = default or min
+    local Dragging = false
+    
+    local function Update()
+        local Percent = (Value - min) / (max - min)
+        Fill.Size = UDim2.new(Percent, 0, 1, 0)
+        ValueLabel.Text = string.format("%.1f", Value)
+        if callback then callback(Value) end
+    end
+    
+    Track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            Dragging = true
+        end
+    end)
+    
+    Track.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            Dragging = false
+        end
+    end)
+    
+    UserInputService.InputChanged:Connect(function(input)
+        if Dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local Pos = (input.Position.X - Track.AbsolutePosition.X) / Track.AbsoluteSize.X
+            Pos = math.clamp(Pos, 0, 1)
+            Value = min + (max - min) * Pos
+            Value = math.clamp(Value, min, max)
+            Update()
+        end
+    end)
+    
+    Update()
+    
+    return {
+        Set = function(value)
+            Value = math.clamp(value, min, max)
+            Update()
+        end
+    }
+end
+
+function FragmentUI:AddButton(panel, name, callback)
+    if not panel or not panel.Container then return end
+    
+    local Button = Instance.new("TextButton")
+    Button.Name = name
+    Button.Size = UDim2.new(1, 0, 0, 28)
+    Button.BackgroundColor3 = Colors.Accent
+    Button.BorderSizePixel = 0
+    Button.Text = name
+    Button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Button.TextSize = 13
+    Button.Font = Enum.Font.GothamBold
+    Button.AutoButtonColor = false
+    Button.Parent = panel.Container
+    
+    local ButtonCorner = Instance.new("UICorner")
+    ButtonCorner.CornerRadius = UDim.new(0, 4)
+    ButtonCorner.Parent = Button
+    
+    Button.MouseEnter:Connect(function()
+        Tween(Button, {BackgroundColor3 = Lighten(Colors.Accent, 0.1)}, 0.1)
+    end)
+    
+    Button.MouseLeave:Connect(function()
+        Tween(Button, {BackgroundColor3 = Colors.Accent}, 0.1)
+    end)
+    
+    Button.MouseButton1Click:Connect(function()
+        if callback then callback() end
+    end)
+end
+
+
+function FragmentUI:AddLabel(panel, text)
+    if not panel or not panel.Container then return end
+    
+    local Label = Instance.new("TextLabel")
+    Label.Name = "Label"
+    Label.Size = UDim2.new(1, 0, 0, 18)
+    Label.BackgroundTransparency = 1
+    Label.Text = text
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.GothamBold
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = panel.Container
+    
+    return {
+        Set = function(newText)
+            Label.Text = newText
+        end
+    }
+end
+
+function FragmentUI:AddCombo(panel, name, options, default, callback)
+    if not panel or not panel.Container then return end
+    
+    local Combo = Instance.new("Frame")
+    Combo.Name = name
+    Combo.Size = UDim2.new(1, 0, 0, 30)
+    Combo.BackgroundTransparency = 1
+    Combo.ClipsDescendants = true
+    Combo.Parent = panel.Container
+    
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(0.6, 0, 0, 25)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.Gotham
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Combo
+    
+    local SelectedValue = Instance.new("TextLabel")
+    SelectedValue.Size = UDim2.new(0.4, -5, 0, 25)
+    SelectedValue.Position = UDim2.new(0.6, 0, 0, 0)
+    SelectedValue.BackgroundTransparency = 1
+    SelectedValue.Text = options[default or 1]
+    SelectedValue.TextColor3 = Colors.Accent
+    SelectedValue.TextSize = 12
+    SelectedValue.Font = Enum.Font.GothamBold
+    SelectedValue.TextXAlignment = Enum.TextXAlignment.Right
+    SelectedValue.Parent = Combo
+    
+    local DropButton = Instance.new("TextButton")
+    DropButton.Size = UDim2.new(1, 0, 0, 25)
+    DropButton.BackgroundTransparency = 1
+    DropButton.Text = ""
+    DropButton.Parent = Combo
+    
+    local OptionsContainer = Instance.new("Frame")
+    OptionsContainer.Size = UDim2.new(1, 0, 0, 0)
+    OptionsContainer.Position = UDim2.new(0, 0, 0, 30)
+    OptionsContainer.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    OptionsContainer.BorderSizePixel = 0
+    OptionsContainer.AutomaticSize = Enum.AutomaticSize.Y
+    OptionsContainer.Visible = false
+    OptionsContainer.Parent = Combo
+    
+    local OptionsCorner = Instance.new("UICorner")
+    OptionsCorner.CornerRadius = UDim.new(0, 4)
+    OptionsCorner.Parent = OptionsContainer
+    
+    local OptionsLayout = Instance.new("UIListLayout")
+    OptionsLayout.Padding = UDim.new(0, 2)
+    OptionsLayout.Parent = OptionsContainer
+    
+    local OptionsPadding = Instance.new("UIPadding")
+    OptionsPadding.PaddingTop = UDim.new(0, 3)
+    OptionsPadding.PaddingBottom = UDim.new(0, 3)
+    OptionsPadding.PaddingLeft = UDim.new(0, 5)
+    OptionsPadding.PaddingRight = UDim.new(0, 5)
+    OptionsPadding.Parent = OptionsContainer
+    
+    local CurrentIndex = default or 1
+    local Opened = false
+    
+    for i, option in ipairs(options) do
+        local OptionButton = Instance.new("TextButton")
+        OptionButton.Size = UDim2.new(1, 0, 0, 20)
+        OptionButton.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+        OptionButton.BorderSizePixel = 0
+        OptionButton.Text = option
+        OptionButton.TextColor3 = Colors.TextDark
+        OptionButton.TextSize = 11
+        OptionButton.Font = Enum.Font.Gotham
+        OptionButton.AutoButtonColor = false
+        OptionButton.Parent = OptionsContainer
+        
+        local OptionCorner = Instance.new("UICorner")
+        OptionCorner.CornerRadius = UDim.new(0, 3)
+        OptionCorner.Parent = OptionButton
+        
+        OptionButton.MouseEnter:Connect(function()
+            Tween(OptionButton, {BackgroundColor3 = Color3.fromRGB(40, 40, 40)}, 0.1)
+        end)
+        
+        OptionButton.MouseLeave:Connect(function()
+            Tween(OptionButton, {BackgroundColor3 = Color3.fromRGB(30, 30, 30)}, 0.1)
+        end)
+        
+        OptionButton.MouseButton1Click:Connect(function()
+            CurrentIndex = i
+            SelectedValue.Text = option
+            Opened = false
+            OptionsContainer.Visible = false
+            Tween(Combo, {Size = UDim2.new(1, 0, 0, 30)}, 0.15)
+            if callback then callback(i, option) end
+        end)
+    end
+    
+    DropButton.MouseButton1Click:Connect(function()
+        Opened = not Opened
+        OptionsContainer.Visible = Opened
+        
+        if Opened then
+            local optionsHeight = OptionsLayout.AbsoluteContentSize.Y + 36
+            Tween(Combo, {Size = UDim2.new(1, 0, 0, optionsHeight)}, 0.15)
+        else
+            Tween(Combo, {Size = UDim2.new(1, 0, 0, 30)}, 0.15)
+        end
+    end)
+    
+    return {
+        Set = function(index)
+            if index >= 1 and index <= #options then
+                CurrentIndex = index
+                SelectedValue.Text = options[index]
+                if callback then callback(index, options[index]) end
+            end
+        end
+    }
+end
+
+function FragmentUI:AddMultiCombo(panel, name, options, defaults, callback)
+    if not panel or not panel.Container then return end
+    
+    local MultiCombo = Instance.new("Frame")
+    MultiCombo.Name = name
+    MultiCombo.Size = UDim2.new(1, 0, 0, 30)
+    MultiCombo.BackgroundTransparency = 1
+    MultiCombo.ClipsDescendants = true
+    MultiCombo.Parent = panel.Container
+    
+    local Values = defaults or {}
+    
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, 0, 0, 25)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.Gotham
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = MultiCombo
+    
+    local DropButton = Instance.new("TextButton")
+    DropButton.Size = UDim2.new(1, 0, 0, 25)
+    DropButton.BackgroundTransparency = 1
+    DropButton.Text = ""
+    DropButton.Parent = MultiCombo
+    
+    local OptionsContainer = Instance.new("Frame")
+    OptionsContainer.Size = UDim2.new(1, 0, 0, 0)
+    OptionsContainer.Position = UDim2.new(0, 0, 0, 30)
+    OptionsContainer.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    OptionsContainer.BorderSizePixel = 0
+    OptionsContainer.AutomaticSize = Enum.AutomaticSize.Y
+    OptionsContainer.Visible = false
+    OptionsContainer.Parent = MultiCombo
+    
+    local OptionsCorner = Instance.new("UICorner")
+    OptionsCorner.CornerRadius = UDim.new(0, 4)
+    OptionsCorner.Parent = OptionsContainer
+    
+    local OptionsLayout = Instance.new("UIListLayout")
+    OptionsLayout.Padding = UDim.new(0, 2)
+    OptionsLayout.Parent = OptionsContainer
+    
+    local OptionsPadding = Instance.new("UIPadding")
+    OptionsPadding.PaddingTop = UDim.new(0, 3)
+    OptionsPadding.PaddingBottom = UDim.new(0, 3)
+    OptionsPadding.PaddingLeft = UDim.new(0, 5)
+    OptionsPadding.PaddingRight = UDim.new(0, 5)
+    OptionsPadding.Parent = OptionsContainer
+    
+    local Opened = false
+    
+    for i, option in ipairs(options) do
+        local OptionFrame = Instance.new("Frame")
+        OptionFrame.Size = UDim2.new(1, 0, 0, 20)
+        OptionFrame.BackgroundTransparency = 1
+        OptionFrame.Parent = OptionsContainer
+        
+        local CheckFrame = Instance.new("Frame")
+        CheckFrame.Size = UDim2.new(0, 14, 0, 14)
+        CheckFrame.Position = UDim2.new(0, 2, 0, 3)
+        CheckFrame.BackgroundColor3 = Colors.Accent
+        CheckFrame.BorderSizePixel = 0
+        CheckFrame.Parent = OptionFrame
+        
+        local CheckCorner = Instance.new("UICorner")
+        CheckCorner.CornerRadius = UDim.new(0, 3)
+        CheckCorner.Parent = CheckFrame
+        
+        local CheckStroke = Instance.new("UIStroke")
+        CheckStroke.Color = Colors.Accent
+        CheckStroke.Thickness = 1
+        CheckStroke.Parent = CheckFrame
+        
+        local OptionLabel = Instance.new("TextLabel")
+        OptionLabel.Size = UDim2.new(1, -20, 1, 0)
+        OptionLabel.Position = UDim2.new(0, 20, 0, 0)
+        OptionLabel.BackgroundTransparency = 1
+        OptionLabel.Text = option
+        OptionLabel.TextColor3 = Colors.TextDark
+        OptionLabel.TextSize = 11
+        OptionLabel.Font = Enum.Font.Gotham
+        OptionLabel.TextXAlignment = Enum.TextXAlignment.Left
+        OptionLabel.Parent = OptionFrame
+        
+        local OptionButton = Instance.new("TextButton")
+        OptionButton.Size = UDim2.new(1, 0, 1, 0)
+        OptionButton.BackgroundTransparency = 1
+        OptionButton.Text = ""
+        OptionButton.Parent = OptionFrame
+        
+        local function UpdateCheck()
+            CheckFrame.BackgroundTransparency = Values[i] and 0 or 1
+        end
+        
+        OptionButton.MouseButton1Click:Connect(function()
+            Values[i] = not Values[i]
+            UpdateCheck()
+            if callback then callback(Values) end
+        end)
+        
+        UpdateCheck()
+    end
+    
+    DropButton.MouseButton1Click:Connect(function()
+        Opened = not Opened
+        OptionsContainer.Visible = Opened
+        
+        if Opened then
+            local optionsHeight = OptionsLayout.AbsoluteContentSize.Y + 36
+            Tween(MultiCombo, {Size = UDim2.new(1, 0, 0, optionsHeight)}, 0.15)
+        else
+            Tween(MultiCombo, {Size = UDim2.new(1, 0, 0, 30)}, 0.15)
+        end
+    end)
+    
+    return {
+        Get = function()
+            return Values
+        end
+    }
+end
+
+function FragmentUI:AddListBox(panel, name, items, default, callback)
+    if not panel or not panel.Container then return end
+    
+    local ListBox = Instance.new("Frame")
+    ListBox.Name = name
+    ListBox.Size = UDim2.new(1, 0, 0, 100)
+    ListBox.BackgroundTransparency = 1
+    ListBox.Parent = panel.Container
+    
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, 0, 0, 18)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.Gotham
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = ListBox
+    
+    local ListFrame = Instance.new("ScrollingFrame")
+    ListFrame.Size = UDim2.new(1, 0, 0, 80)
+    ListFrame.Position = UDim2.new(0, 0, 0, 20)
+    ListFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    ListFrame.BorderSizePixel = 0
+    ListFrame.ScrollBarThickness = 4
+    ListFrame.ScrollBarImageColor3 = Colors.Accent
+    ListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    ListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    ListFrame.Parent = ListBox
+    
+    local ListCorner = Instance.new("UICorner")
+    ListCorner.CornerRadius = UDim.new(0, 4)
+    ListCorner.Parent = ListFrame
+    
+    local ListLayout = Instance.new("UIListLayout")
+    ListLayout.Padding = UDim.new(0, 2)
+    ListLayout.Parent = ListFrame
+    
+    local ListPadding = Instance.new("UIPadding")
+    ListPadding.PaddingTop = UDim.new(0, 3)
+    ListPadding.PaddingBottom = UDim.new(0, 3)
+    ListPadding.PaddingLeft = UDim.new(0, 5)
+    ListPadding.PaddingRight = UDim.new(0, 5)
+    ListPadding.Parent = ListFrame
+    
+    local SelectedIndex = default or 1
+    
+    for i, item in ipairs(items) do
+        local ItemButton = Instance.new("TextButton")
+        ItemButton.Size = UDim2.new(1, 0, 0, 20)
+        ItemButton.BackgroundColor3 = i == SelectedIndex and Colors.Accent or Color3.fromRGB(30, 30, 30)
+        ItemButton.BorderSizePixel = 0
+        ItemButton.Text = item
+        ItemButton.TextColor3 = i == SelectedIndex and Color3.fromRGB(255, 255, 255) or Colors.TextDark
+        ItemButton.TextSize = 11
+        ItemButton.Font = Enum.Font.Gotham
+        ItemButton.AutoButtonColor = false
+        ItemButton.Parent = ListFrame
+        
+        local ItemCorner = Instance.new("UICorner")
+        ItemCorner.CornerRadius = UDim.new(0, 3)
+        ItemCorner.Parent = ItemButton
+        
+        ItemButton.MouseButton1Click:Connect(function()
+            SelectedIndex = i
+            for _, child in ipairs(ListFrame:GetChildren()) do
+                if child:IsA("TextButton") then
+                    child.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+                    child.TextColor3 = Colors.TextDark
+                end
+            end
+            ItemButton.BackgroundColor3 = Colors.Accent
+            ItemButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+            if callback then callback(i, item) end
+        end)
+    end
+    
+    return {
+        Set = function(index)
+            if index >= 1 and index <= #items then
+                SelectedIndex = index
+                for i, child in ipairs(ListFrame:GetChildren()) do
+                    if child:IsA("TextButton") then
+                        child.BackgroundColor3 = i == index and Colors.Accent or Color3.fromRGB(30, 30, 30)
+                        child.TextColor3 = i == index and Color3.fromRGB(255, 255, 255) or Colors.TextDark
+                    end
+                end
+            end
+        end
+    }
+end
+
+function FragmentUI:AddTextInput(panel, name, default, callback)
+    if not panel or not panel.Container then return end
+    
+    local InputFrame = Instance.new("Frame")
+    InputFrame.Name = name
+    InputFrame.Size = UDim2.new(1, 0, 0, 48)
+    InputFrame.BackgroundTransparency = 1
+    InputFrame.Parent = panel.Container
+    
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, 0, 0, 18)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.Gotham
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = InputFrame
+    
+    local TextBox = Instance.new("TextBox")
+    TextBox.Size = UDim2.new(1, 0, 0, 26)
+    TextBox.Position = UDim2.new(0, 0, 0, 22)
+    TextBox.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    TextBox.BorderSizePixel = 0
+    TextBox.Text = default or ""
+    TextBox.TextColor3 = Colors.Text
+    TextBox.TextSize = 12
+    TextBox.Font = Enum.Font.Gotham
+    TextBox.PlaceholderText = "Enter text..."
+    TextBox.PlaceholderColor3 = Colors.TextDark
+    TextBox.ClearTextOnFocus = false
+    TextBox.Parent = InputFrame
+    
+    local TextBoxCorner = Instance.new("UICorner")
+    TextBoxCorner.CornerRadius = UDim.new(0, 4)
+    TextBoxCorner.Parent = TextBox
+    
+    local TextBoxPadding = Instance.new("UIPadding")
+    TextBoxPadding.PaddingLeft = UDim.new(0, 8)
+    TextBoxPadding.PaddingRight = UDim.new(0, 8)
+    TextBoxPadding.Parent = TextBox
+    
+    TextBox.FocusLost:Connect(function()
+        if callback then callback(TextBox.Text) end
+    end)
+    
+    return {
+        Get = function()
+            return TextBox.Text
+        end,
+        Set = function(text)
+            TextBox.Text = text
+        end
+    }
+end
+
+function FragmentUI:AddColorPicker(panel, name, default, callback)
+    if not panel or not panel.Container then return end
+    
+    local ColorPicker = Instance.new("Frame")
+    ColorPicker.Name = name
+    ColorPicker.Size = UDim2.new(1, 0, 0, 30)
+    ColorPicker.BackgroundTransparency = 1
+    ColorPicker.Parent = panel.Container
+    
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(0.7, 0, 1, 0)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Colors.Text
+    Label.TextSize = 13
+    Label.Font = Enum.Font.Gotham
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = ColorPicker
+    
+    local CurrentColor = default or Colors.Accent
+    
+    local ColorDisplay = Instance.new("Frame")
+    ColorDisplay.Size = UDim2.new(0, 80, 0, 20)
+    ColorDisplay.Position = UDim2.new(1, -80, 0, 5)
+    ColorDisplay.BackgroundColor3 = CurrentColor
+    ColorDisplay.BorderSizePixel = 0
+    ColorDisplay.Parent = ColorPicker
+    
+    local ColorCorner = Instance.new("UICorner")
+    ColorCorner.CornerRadius = UDim.new(0, 4)
+    ColorCorner.Parent = ColorDisplay
+    
+    local ColorButton = Instance.new("TextButton")
+    ColorButton.Size = UDim2.new(1, 0, 1, 0)
+    ColorButton.BackgroundTransparency = 1
+    ColorButton.Text = ""
+    ColorButton.Parent = ColorDisplay
+    
+    ColorButton.MouseButton1Click:Connect(function()
+        -- Simple color randomizer for demo (you can expand this to a full picker)
+        CurrentColor = Color3.fromRGB(
+            math.random(0, 255),
+            math.random(0, 255),
+            math.random(0, 255)
+        )
+        ColorDisplay.BackgroundColor3 = CurrentColor
+        if callback then callback(CurrentColor) end
+    end)
+    
+    return {
+        Get = function()
+            return CurrentColor
+        end,
+        Set = function(color)
+            CurrentColor = color
+            ColorDisplay.BackgroundColor3 = color
+        end
+    }
+end
+
+return FragmentUI
